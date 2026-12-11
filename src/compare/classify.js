@@ -137,6 +137,10 @@ export function matchesPreviousAddress(previous, cited) {
     return !!p.city && !!x.city && N.clean(p.city) === N.clean(x.city) && (!N.normZip(p.zip) || !N.normZip(x.zip) || N.normZip(p.zip) === N.normZip(x.zip)) && !xs;
   });
 }
+export function matchesPreviousWebsite(previous, cited) {
+  const x = N.normUrlHost(cited);
+  return !!x && (previous?.websites || []).some(d => x === d || x.endsWith('.' + d));
+}
 export const OLD_INFO_PREFIX = 'Still shows the previous';
 export const OTHER_LOCATION_PREFIX = 'Matches another location';
 
@@ -155,7 +159,7 @@ export function classify(canonical, extracted, { extractionConfidence = 1, phase
       f.confidence = 0.95;
       f.needs_qa = 0;
     }
-    if (f.status === CONFLICT && previous && ((field === 'phone' && matchesPreviousPhone(previous, extracted?.phone)) || (field === 'address' && matchesPreviousAddress(previous, extracted?.address)))) {
+    if (f.status === CONFLICT && previous && ((field === 'phone' && matchesPreviousPhone(previous, extracted?.phone)) || (field === 'address' && matchesPreviousAddress(previous, extracted?.address)) || (field === 'website' && matchesPreviousWebsite(previous, extracted?.website)))) {
       f.reason = `${OLD_INFO_PREFIX} ${field} (outdated listing for this business)`;
       f.confidence = 0.95;
       f.needs_qa = 0;

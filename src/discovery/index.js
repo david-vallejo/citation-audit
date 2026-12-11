@@ -1,5 +1,5 @@
 import { config } from '../config.js';
-import { all, get, insert, uuid, now, getPrevious, getLocations } from '../db.js';
+import { all, get, insert, uuid, now, getPrevious, getLocations, getWebsiteFacts } from '../db.js';
 import { fetchWithTimeout } from '../fetch/page.js';
 import { normalizeUrl, unwrapUrl, normUrlHost, normPhone, parseAddress } from '../compare/normalize.js';
 import { classifyUrl, PRIORITY_KEYS, PRIORITY_SITES } from './directories.js';
@@ -28,7 +28,17 @@ function previousQueries(name, previous) {
     if (a.street) q.push(`"${name}" "${a.street}"`);
     if (a.city) for (const k of PRIORITY_KEYS.slice(0, config.discoverySiteQueries)) q.push(`"${name}" ${a.city} site:${PRIORITY_SITES[k]}`);
   }
+  for (const domain of previous.websites || []) q.push(`"${domain}" -site:${domain}`);
   return q;
+}
+
+// The phone the business's own website shows, when it differs from the Google profile's.
+// Most listings copy the number from the website (or a call-tracking number sits on Google),
+// so listings under that number never turn up in a search for the profile's phone alone.
+export function websitePhones(client, canonical) {
+  const own = normPhone(canonical.phone?.value);
+  const site = getWebsiteFacts(client.id)?.facts?.phone;
+  return [site].flat().map(normPhone).filter(p => p && p !== own);
 }
 
 // A full sweep searches every priority directory plus the long tail of smaller ones, by
@@ -82,6 +92,7 @@ export function buildQueries(canonical, client, { full = false } = {}) {
   for (const extra of webQueries(canonical, client)) q.push(extra);
   const anyName = nameVariants(name).map(v => `"${v}"`).join(' OR ');
   if (full) for (const site of [...PRIORITY_KEYS.map(k => PRIORITY_SITES[k]), ...SWEEP_SITES]) q.push(`${anyName} site:${site}`);
+  for (const p of websitePhones(client, canonical)) { const extra = phoneQuery(p); if (!q.includes(extra)) q.push(extra); }
   for (const extra of previousQueries(name, getPrevious(client))) if (!q.includes(extra)) q.push(extra);
   if (!client.closing) for (const extra of previousQueries(name, getLocations(client))) if (!q.includes(extra)) q.push(extra);
   return q;
@@ -115,7 +126,9 @@ export async function discover(client, canonical, { provider = config.discoveryP
   const current = () => chain[idx];
   const clientHost = normUrlHost(client.website || canonical.website?.value);
   const phone = canonical.phone?.value ? normPhone(canonical.phone.value) : null;
-  const oldPhones = getPrevious(client).phones.map(normPhone).filter(Boolean);
+  const oldPhones = [...getPrevious(client).phones.map(normPhone).filter(Boolean), ...websitePhones(client, canonical)];
+  const oldDomains = getPrevious(client).websites || [];
+  const onOldDomain = url => { const h = normUrlHost(url); return !!h && oldDomains.some(d => h === d || h.endsWith('.' + d)); };
   // A result has to name this business, not just any fence company in the same town.
   // "site:yelp.com" queries return competitors too, and the audit would then spend
   // credits reading them and flag every field as a conflict. Match on the words that
@@ -136,6 +149,7 @@ export async function discover(client, canonical, { provider = config.discoveryP
     const digits = anywhere.replace(/\D/g, '');
     if (phone && digits.includes(phone)) return true;
     if (oldPhones.some(p => digits.includes(p))) return true;
+    if (oldDomains.some(d => anywhere.includes(d.replace(/[-_+.%/]/g, ' ')))) return true;
     // Two distinctive words ("empire", "netting") must both appear: one alone matches
     // every "Empire Fencing LLC" in the country.
     if (distinctive.length >= 2) return distinctive.every(t => strong.includes(t));
@@ -167,7 +181,7 @@ export async function discover(client, canonical, { provider = config.discoveryP
   const towns = [addrVal && (typeof addrVal === 'object' ? addrVal.city : parseAddress(addrVal)?.city), ...[...getPrevious(client).addresses, ...getLocations(client).addresses].map(a => parseAddress(a)?.city)].filter(Boolean).map(t => t.toLowerCase().replace(/[^a-z ]/g, ''));
   const showsNap = r => {
     const text = `${r.title} ${r.snippet}`.toLowerCase(), digits = text.replace(/\D/g, '');
-    return Boolean((phone && digits.includes(phone)) || oldPhones.some(p => digits.includes(p)) || streets.some(s => text.includes(s)) || towns.some(t => new RegExp(`\\b${t}\\b`).test(text)));
+    return Boolean((phone && digits.includes(phone)) || oldPhones.some(p => digits.includes(p)) || oldDomains.some(d => text.includes(d)) || streets.some(s => text.includes(s)) || towns.some(t => new RegExp(`\\b${t}\\b`).test(text)));
   };
   const queries = [...new Set(buildQueries(canonical, client, { full }))].slice(0, maxQueries);
   let added = 0, seen = 0, failedInARow = 0, skipped = 0;
@@ -178,6 +192,7 @@ export async function discover(client, canonical, { provider = config.discoveryP
       if (!r.url) continue;
       seen++;
       r.url = unwrapUrl(r.url);
+      if (onOldDomain(r.url)) continue;
       const c = classifyUrl(r.url, clientHost);
       if (!c || c.kind === 'own-site' || c.kind === 'noise' || c.kind === 'directory-nonprofile') continue;
       if (!matchesBusiness(r)) { log(`  · not this business: ${r.url}`); continue; }

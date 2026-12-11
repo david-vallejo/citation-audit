@@ -124,7 +124,7 @@ function pageBlock(page, url) {
 }
 
 function previousNote(previous) {
-  const parts = [...(previous?.addresses || []).map(a => `address ${a}`), ...(previous?.phones || []).map(p => `phone ${p}`)];
+  const parts = [...(previous?.addresses || []).map(a => `address ${a}`), ...(previous?.phones || []).map(p => `phone ${p}`), ...(previous?.websites || []).map(w => `website ${w}`)];
   if (!parts.length) return '';
   return ` This business previously used: ${parts.join('; ')}. A listing that shows one of these previous details IS the target business with outdated information: treat it as the target (is_profile_page=true when it is a single listing) and report the values exactly as shown.`;
 }

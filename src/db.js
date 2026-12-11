@@ -69,7 +69,7 @@ export function getClient(slug) {
 export function getPrevious(client) {
   let p = {};
   try { p = JSON.parse(client?.previous_json || '{}') || {}; } catch { p = {}; }
-  return { addresses: Array.isArray(p.addresses) ? p.addresses.filter(Boolean) : [], phones: Array.isArray(p.phones) ? p.phones.filter(Boolean) : [] };
+  return { addresses: Array.isArray(p.addresses) ? p.addresses.filter(Boolean) : [], phones: Array.isArray(p.phones) ? p.phones.filter(Boolean) : [], websites: Array.isArray(p.websites) ? p.websites.filter(Boolean) : [] };
 }
 
 // Other current locations of the same business (a second office, a service-area profile).
@@ -77,20 +77,25 @@ export function getPrevious(client) {
 export function getLocations(client) {
   let p = {};
   try { p = JSON.parse(client?.locations_json || '{}') || {}; } catch { p = {}; }
-  return { addresses: Array.isArray(p.addresses) ? p.addresses.filter(Boolean) : [], phones: Array.isArray(p.phones) ? p.phones.filter(Boolean) : [] };
+  return { addresses: Array.isArray(p.addresses) ? p.addresses.filter(Boolean) : [], phones: Array.isArray(p.phones) ? p.phones.filter(Boolean) : [], websites: Array.isArray(p.websites) ? p.websites.filter(Boolean) : [] };
 }
 
+// An old domain the business used to run ("bestfencepros.com"): listings that still link to it are outdated.
+const DOMAIN = /^(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})(?:[/?#]\S*)?$/i;
+
 export function parsePreviousInput(text) {
-  const addresses = [], phones = [];
+  const addresses = [], phones = [], websites = [];
   for (const raw of String(text || '').split(/\r?\n/)) {
     const line = raw.trim();
     if (!line) continue;
     const digits = line.replace(/\D/g, '');
     const letters = line.replace(/[^a-z]/gi, '');
-    if ((digits.length === 10 || (digits.length === 11 && digits.startsWith('1'))) && letters.length <= 3) phones.push(line);
+    const domain = !/\s/.test(line) && line.match(DOMAIN);
+    if (domain) websites.push(domain[1].toLowerCase());
+    else if ((digits.length === 10 || (digits.length === 11 && digits.startsWith('1'))) && letters.length <= 3) phones.push(line);
     else addresses.push(line);
   }
-  return { addresses, phones };
+  return { addresses, phones, websites };
 }
 
 export function getCanonical(clientId) {

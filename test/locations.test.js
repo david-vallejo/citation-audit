@@ -13,7 +13,7 @@ const locations = parsePreviousInput('Shawnee, KS\n(913) 555-0100');
 
 test('getLocations reads the stored json and tolerates junk', () => {
   assert.deepEqual(getLocations({ locations_json: JSON.stringify(locations) }), locations);
-  assert.deepEqual(getLocations({ locations_json: 'nope' }), { addresses: [], phones: [] });
+  assert.deepEqual(getLocations({ locations_json: 'nope' }), { addresses: [], phones: [], websites: [] });
 });
 
 test('a listing for another location is consistent, not a conflict', () => {

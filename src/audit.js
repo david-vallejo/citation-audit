@@ -6,7 +6,7 @@ import { scrapeWebsite } from './canonical/website.js';
 import { discover } from './discovery/index.js';
 import { fetchPage, mapLimit } from './fetch/page.js';
 import { extractListing, BudgetError, usageToday, assertBudget } from './extract/claude.js';
-import { classify, unverifiedAll, displayCanonical, matchesPreviousPhone, matchesPreviousAddress, OLD_INFO_PREFIX, CONFLICT, UNVERIFIED, CONSISTENT } from './compare/classify.js';
+import { classify, unverifiedAll, displayCanonical, matchesPreviousPhone, matchesPreviousAddress, matchesPreviousWebsite, OLD_INFO_PREFIX, CONFLICT, UNVERIFIED, CONSISTENT } from './compare/classify.js';
 import { normPhone, fmtPhone } from './compare/normalize.js';
 
 function targetOf(client, canonical) {
@@ -92,7 +92,7 @@ async function auditOne(run, client, canonical, target, citation, log) {
       const sourceDigits = [source.title, source.description, source.text, JSON.stringify(source.jsonld || [])].join(' ').replace(/\D/g, '');
       if (normPhone(data.phone) && !sourceDigits.includes(normPhone(data.phone))) data.phone = null;
       snapshot.extracted_json = JSON.stringify(data); snapshot.extraction_confidence = data.confidence;
-      const oldInfo = matchesPreviousPhone(target.previous, data.phone) || matchesPreviousAddress(target.previous, data.address)
+      const oldInfo = matchesPreviousPhone(target.previous, data.phone) || matchesPreviousAddress(target.previous, data.address) || matchesPreviousWebsite(target.previous, data.website)
         || matchesPreviousPhone(target.locations, data.phone) || matchesPreviousAddress(target.locations, data.address);
       // Another company with the same name and its own phone number. Set it aside so later runs
       // do not pay to read it again; it stays in the inventory and can be reactivated by hand.
@@ -195,6 +195,7 @@ export function latestRun(clientId) {
 
 export function suggestion(f) {
   const where = f.directory;
+  if ((f.reason || '').startsWith(OLD_INFO_PREFIX) && f.field === 'website') return `Still links to the old website (${f.found}). Point ${where} to ${f.expected}`;
   if ((f.reason || '').startsWith(OLD_INFO_PREFIX) && (f.field === 'phone' || f.field === 'address')) return `Still shows the old ${f.field} (${f.found}). Update ${where} to ${f.field === 'address' ? `"${f.expected}"` : f.expected}`;
   switch (f.field) {
     case 'phone': return `Update phone on ${where} to ${f.expected}`;
