@@ -6,12 +6,16 @@ import { buildListings, CORRECT, FIX, WRONG_LOCATION, CHECK, NOT_FOUND, STATUS_O
 const FILL = { [CORRECT]: 'FFD9EAD3', [FIX]: 'FFFCE5CD', [WRONG_LOCATION]: 'FFF4CCCC', [CHECK]: 'FFFFF2CC', [NOT_FOUND]: 'FFEFEFEF', [CLOSING]: 'FFF4CCCC', [CLOSING_PHONE]: 'FFFCE5CD' };
 const HEADER = { font: { bold: true, color: { argb: 'FFFFFFFF' } }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F3A5F' } } };
 const WRAP = { vertical: 'top', wrapText: true };
+// A value that is wrong on the listing: light red cell, dark red text, so the bad number or address jumps out.
+const WRONG = { fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4CCCC' } }, font: { color: { argb: 'FF990000' }, bold: true } };
+const SHOWN_COL = { name: 4, address: 5, phone: 6 };
 
-function table(ws, header, rows, widths, { statusCol, linkCol = 2 } = {}) {
+function table(ws, header, rows, widths, { statusCol, linkCol = 2, wrong = [] } = {}) {
   ws.columns = header.map((h, i) => ({ header: h, width: widths[i] }));
   ws.getRow(1).eachCell(c => { c.font = HEADER.font; c.fill = HEADER.fill; c.alignment = { vertical: 'middle', wrapText: true }; });
-  for (const r of rows) {
+  for (const [i, r] of rows.entries()) {
     const row = ws.addRow(r);
+    for (const field of wrong[i] || []) { const cell = SHOWN_COL[field] && row.getCell(SHOWN_COL[field]); if (cell && cell.value) { cell.fill = WRONG.fill; cell.font = WRONG.font; } }
     row.eachCell({ includeEmpty: true }, c => { c.alignment = WRAP; });
     const link = row.getCell(linkCol);
     if (/^https?:\/\//.test(link.value || '')) { link.value = { text: link.value, hyperlink: link.value }; link.font = { color: { argb: 'FF1155CC' }, underline: true }; }
@@ -68,7 +72,7 @@ export async function buildWorkbook(run, client) {
   }
 
   table(list, ['Directory', 'Profile URL', 'Status', 'Name Shown', 'Address Shown', 'Phone Shown', closing ? 'What To Do / Notes' : 'What To Fix / Notes'],
-    all.map(l => [l.site, l.url, l.status, l.name, l.address, l.phone, l.notes]), [34, 60, 22, 30, 38, 18, 70], { statusCol: 3 });
+    all.map(l => [l.site, l.url, l.status, l.name, l.address, l.phone, l.notes]), [34, 60, 22, 30, 38, 18, 70], { statusCol: 3, wrong: all.map(l => l.wrong || []) });
   if (mentions.length) table(wb.addWorksheet('Web Mentions'), ['Site', 'Page URL', 'What It Is'], mentions.map(m => [m.site, m.url, m.what]), [36, 70, 80]);
   wb.views = [{ activeTab: 0, firstSheet: 0, visibility: 'visible' }];
   return { buffer: Buffer.from(await wb.xlsx.writeBuffer()), counts, total: all.length };

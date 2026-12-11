@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 // CLI mirror of the web UI. Usage: node src/cli.js <command> [args]
-import { all, get, insert, update, uuid, now, getClient, getCanonical, setCanonical } from './db.js';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { all, get, insert, update, uuid, now, getClient, getCanonical, setCanonical, getPrevious, parsePreviousInput } from './db.js';
+import { buildWorkbook, xlsxName } from './report/xlsx.js';
+import { config } from './config.js';
 import { refreshCanonical, runAudit, effectiveFindings, latestRun, displayCanonical } from './audit.js';
 import { discover, addCitation, inventory } from './discovery/index.js';
 import { classifyUrl } from './discovery/directories.js';
@@ -23,6 +27,7 @@ const HELP = `
 citation-audit — commands
   client add <slug> --name "Biz Name" [--website https://…] [--place-id ChIJ…] [--lookup "Name City ST"]
   client list
+  client previous <slug> ["old address; old phone; olddomain.com"]   (show, or replace, the previous details)
   canonical <slug> [--refresh] [--lookup "Name City ST"] [--no-website]
   canonical set <slug> <field> "<value>"         (manual override; sticky)
   discover <slug> [--provider ddg|google-cse|serpapi]
@@ -30,7 +35,7 @@ citation-audit — commands
   audit <slug> [--rediscover] [--full] [--limit N] [--provider …] [--dry-run]
   findings <run-id|slug> [--qa|--conflicts]
   qa <finding-id> confirm|dismiss|correct [--status conflict|consistent|unable_to_verify] [--note "…"]
-  report <slug|run-id>
+  report <slug|run-id>                           writes the client spreadsheet (.xlsx) plus the internal CSVs
   run <slug>                                     canonical (if missing) → discover (if empty) → audit → report
   serve                                          start the web UI
   check                                          verify every key works (makes one ~\$0.001 Claude call)
@@ -46,6 +51,15 @@ function parseValue(field, v) {
     default: return v;
   }
 }
+// The client deliverable, the same workbook the web UI downloads.
+async function writeXlsx(run, client) {
+  const { buffer, counts, total } = await buildWorkbook(run, client);
+  const dir = join(config.reportsDir, client.slug);
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, xlsxName(client, run));
+  writeFileSync(file, buffer);
+  log(`spreadsheet: ${file}  (${total} rows: ${Object.entries(counts).filter(([, n]) => n).map(([s, n]) => `${n} ${s}`).join(', ')})`);
+}
 function printCanonical(canon) {
   for (const f of [...AUDIT_FIELDS, ...PHASE2_FIELDS]) { const c = canon[f]; console.log(`  ${f.padEnd(13)} ${(displayCanonical(f, c?.value) || '—').slice(0, 110).padEnd(110)} ${c ? `[${c.source}]` : ''}`); }
 }
@@ -54,6 +68,16 @@ try {
   switch (cmd) {
     case 'client': {
       if (rest[0] === 'list') { console.table(all('SELECT slug, name, website, place_id, sheet_id FROM clients ORDER BY name')); break; }
+      if (rest[0] === 'previous') {
+        const client = getClient(rest[1]);
+        if (rest[2] !== undefined) {
+          const prev = parsePreviousInput(rest[2].replace(/;\s*/g, '\n'));
+          update('clients', client.id, { previous_json: prev.addresses.length || prev.phones.length || prev.websites.length ? JSON.stringify(prev) : null, updated_at: now() });
+        }
+        const p = getPrevious(getClient(rest[1]));
+        log(`previous addresses: ${p.addresses.join(' | ') || '—'}\nprevious phones:    ${p.phones.join(' | ') || '—'}\nprevious websites:  ${p.websites.join(' | ') || '—'}`);
+        break;
+      }
       if (rest[0] === 'add') {
         const slug = rest[1]; if (!slug || !flags.name) throw new Error('client add <slug> --name "…"');
         insert('clients', { id: uuid(), slug, name: flags.name, website: flags.website || null, place_id: flags['place-id'] || null, sheet_id: null, created_at: now(), updated_at: now() });
@@ -110,6 +134,7 @@ try {
       const client = get('SELECT * FROM clients WHERE id = ?', [run.client_id]);
       const r = await writeReport(run, client);
       log(`${r.kind}: ${r.location}`);
+      await writeXlsx(run, client);
       break;
     }
     case 'run': {
@@ -119,6 +144,7 @@ try {
       const r = await runAudit(client, { log, rediscover: Boolean(flags.rediscover), limit: flags.limit ? parseInt(flags.limit, 10) : Infinity });
       const rep = await writeReport(r, client);
       log(`${rep.kind}: ${rep.location}`);
+      await writeXlsx(r, getClient(rest[0]));
       if (r.qa_pending) log(`${r.qa_pending} findings need QA — review at the web UI (node src/cli.js serve) then regenerate the report.`);
       break;
     }

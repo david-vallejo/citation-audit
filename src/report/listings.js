@@ -80,8 +80,10 @@ function note(f, ctx) {
   const found = f.found || '(blank)';
   switch (f.field) {
     case 'name': return `Business name shows "${found}". Should be "${f.expected}".`;
-    case 'phone': return ctx.knownPhones.has(N.normPhone(f.found)) ? '' : `Phone shows ${found}. Should be ${f.expected}. Confirm with the client whether this number is theirs.`;
-    case 'website': return `Website link points to ${found}. Should be ${f.expected}.`;
+    case 'phone':
+      if ((f.reason || '').startsWith('Still shows the previous') || ctx.oldPhones.has(N.normPhone(f.found))) return `Old phone number: ${found}. Update to ${f.expected}.`;
+      return ctx.knownPhones.has(N.normPhone(f.found)) ? '' : `Phone shows ${found}. Should be ${f.expected}. Confirm with the client whether this number is theirs.`;
+    case 'website': return (f.reason || '').startsWith('Still shows the previous') ? `Links to the old website (${found}). Update to ${f.expected}.` : `Website link points to ${found}. Should be ${f.expected}.`;
     case 'address': {
       if ((f.reason || '').startsWith('Still shows the previous')) return `Old address (${found}). Update to ${f.expected}.`;
       const x = addressParts(f.found), c = addressParts(f.expected);
@@ -100,7 +102,7 @@ export function buildListings(run, client) {
   const knownPhones = new Set([canonical.phone?.value, ...locations.phones, ...previous.phones].map(N.normPhone).filter(Boolean));
   const homeState = normState(addressParts(displayCanonical('address', canonical.address?.value))?.state);
   const okStates = new Set([homeState, ...[...locations.addresses, ...previous.addresses].map(a => normState(addressParts(a)?.state))].filter(Boolean));
-  const ctx = { knownPhones };
+  const ctx = { knownPhones, oldPhones: new Set(previous.phones.map(N.normPhone).filter(Boolean)) };
   const closingAddr = displayCanonical('address', canonical.address?.value);
   const closingParts = addressParts(closingAddr) || {};
   const closing = client.closing ? { address: closingAddr, phone: canonical.phone?.value, city: closingParts.city || '', street: (closingParts.street || '').trim() } : null;
@@ -165,7 +167,7 @@ export function buildListings(run, client) {
     }
 
     if (phoneIsClient && st && okStates.size && !okStates.has(st)) {
-      listings.push({ ...base, status: WRONG_LOCATION, notes: `Listed in ${shown.address || st.toUpperCase()} with the client's phone number. The business has no location there; request removal.`, issue: { type: 'wrong_location', key: (() => { const a = addressParts(shown.address); return a?.city ? `${a.city}, ${st.toUpperCase()}` : st.toUpperCase(); })() } });
+      listings.push({ ...base, status: WRONG_LOCATION, wrong: ['address'], notes: `Listed in ${shown.address || st.toUpperCase()} with the client's phone number. The business has no location there; request removal.`, issue: { type: 'wrong_location', key: (() => { const a = addressParts(shown.address); return a?.city ? `${a.city}, ${st.toUpperCase()}` : st.toUpperCase(); })() } });
       continue;
     }
     const social = SOCIAL.test(host(c.url)) || /(^|\.)tiktok\.com$/.test(host(c.url));
@@ -199,7 +201,9 @@ export function buildListings(run, client) {
       return null;
     }).filter(Boolean);
     if (!notes.length) { listings.push({ ...base, status: CORRECT, notes: '' }); continue; }
-    listings.push({ ...base, status: FIX, notes: notes.join(' '), issues });
+    // The values a reader should see in red: every field that produced a note.
+    const wrong = [...new Set(conflicts.filter(f => note(f, ctx)).map(f => f.field))];
+    listings.push({ ...base, status: FIX, notes: notes.join(' '), issues, wrong });
   }
 
   // The same page reached through a language subdomain, a translated path or a tracking
