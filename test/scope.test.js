@@ -72,3 +72,12 @@ test('the report lists what is missing from the chosen directories only', () => 
   assert.equal(teamSheetName(client, scoped), 'Red-Fence-Listings-To-Fix-My-List-2026-12-29.xlsx');
   assert.equal(teamSheetName(client, { ...scoped, directories_json: null }), 'Red-Fence-Listings-To-Fix-2026-12-29.xlsx');
 });
+
+test('the same listing at two addresses is read once, at the address that worked', async () => {
+  const { onePerProfile } = await import('../src/discovery/directories.js');
+  const c = (directory, url, last_result = null) => ({ directory, url, last_result });
+  const desktop = 'https://yelp.com/biz/red', mobile = 'https://m.yelp.com/biz/red';
+  assert.deepEqual(onePerProfile([c('yelp', mobile), c('yelp', desktop)]).map(x => x.url), [desktop]);
+  assert.deepEqual(onePerProfile([c('yelp', mobile, 'conflict'), c('yelp', desktop, 'unable_to_verify')]).map(x => x.url), [mobile]);
+  assert.equal(onePerProfile([c('yelp', desktop), c('yelp', 'https://yelp.com/biz/red-2'), c('houzz', 'https://houzz.com/pro/a'), c('houzz', 'https://houzz.com/pro/b')]).length, 4);
+});

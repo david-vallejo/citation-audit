@@ -68,3 +68,24 @@ export function classifyUrl(url, clientHost) {
   }
   return { kind: 'other', host, directory: host };
 }
+
+// The same profile at another address: a mobile host, a reworded slug, or a sub-page of one BBB or MapQuest listing.
+const PROFILE_ID = { bbb: /-(\d{4}-\d+)(?=\/|$)/, mapquest: /-(\d{6,})\/?$/, yelp: /\/biz\/([^/?]+)/ };
+export function profileKey(directory, url) {
+  const u = new URL(url), id = PROFILE_ID[directory] && u.pathname.match(PROFILE_ID[directory]);
+  if (!id || /\/addressId\/\d+/.test(u.pathname)) return null;
+  return `${directory}:${id[1]}`;
+}
+
+// One address per profile, so an audit never pays to read the same listing twice. Keeps the
+// address that could be read last time; between equals, the desktop page and the shorter one.
+export function onePerProfile(citations) {
+  const best = new Map(), out = [];
+  const score = c => (c.last_result && c.last_result !== 'unable_to_verify' ? 0 : c.last_result ? 4000 : 2000) + (/^https?:\/\/m\./.test(c.url) ? 1000 : 0) + Math.min(c.url.length, 900);
+  for (const c of citations) {
+    const k = profileKey(c.directory, c.url) || c.url;
+    if (!best.has(k) || score(c) < score(best.get(k))) best.set(k, c);
+  }
+  for (const c of citations) if (best.get(profileKey(c.directory, c.url) || c.url) === c) out.push(c);
+  return out;
+}

@@ -2,6 +2,7 @@ import { all, getCanonical, getPrevious, getLocations } from '../db.js';
 import { effectiveFindings } from '../audit.js';
 import * as N from '../compare/normalize.js';
 import { runScope, inScope, labelFor, UNSEARCHABLE_KEYS } from '../discovery/scope.js';
+import { profileKey } from '../discovery/directories.js';
 import { STATES, normState } from '../compare/states.js';
 import { displayCanonical, comparePhone, compareWebsite } from '../compare/classify.js';
 
@@ -9,6 +10,7 @@ import { displayCanonical, comparePhone, compareWebsite } from '../compare/class
 // status and what to fix, the pages that only mention the business, and the key findings.
 // Same rules every run, so the spreadsheet reads the same no matter who runs the audit.
 
+export { profileKey };
 export const CORRECT = 'Correct';
 export const FIX = 'Needs Correction';
 export const WRONG_LOCATION = 'Wrong Location - Remove';
@@ -55,14 +57,6 @@ const NAP_FIELDS = ['name', 'address', 'phone', 'website'];
 const SPAM_HOST = /(\.web\.core\.windows\.net|\.s3\.amazonaws\.com|storage\.googleapis\.com|\.googleapis\.com)$/;
 const SOCIAL = /(^|\.)(facebook|instagram|youtube|tiktok|x|twitter|pinterest)\.com$/;
 const DIRECTORY_LABELS = { bbb: 'BBB', yelp: 'Yelp', yellowpages: 'YellowPages', mapquest: 'MapQuest', manta: 'Manta', houzz: 'Houzz', nextdoor: 'Nextdoor', linkedin: 'LinkedIn', facebook: 'Facebook', instagram: 'Instagram', youtube: 'YouTube', angi: 'Angi', homeadvisor: 'HomeAdvisor', thumbtack: 'Thumbtack', chamberofcommerce: 'ChamberofCommerce.com', showmelocal: 'ShowMeLocal', foursquare: 'Foursquare', thefencegroup: 'The Fence Group', superpages: 'Superpages', 'fencetrac.com': 'FenceTrac', 'thebluebook.com': 'The Blue Book', 'napc.pro': 'NAPC Directory', 'network.procore.com': 'Procore Network', 'projects.constructconnect.com': 'ConstructConnect', 'cgmimm.com': 'CGMIMM', 'fenceshow.com': 'Fence Show', 'business.liba.org': 'LIBA', 'tiktok.com': 'TikTok', buildzoom: 'BuildZoom', porch: 'Porch', merchantcircle: 'MerchantCircle', hotfrog: 'Hotfrog', alignable: 'Alignable', dnb: 'Dun & Bradstreet', birdeye: 'Birdeye' };
-
-// The same profile at another address: a mobile host, a reworded slug, or a sub-page of one BBB or MapQuest listing.
-const PROFILE_ID = { bbb: /-(\d{4}-\d+)(?=\/|$)/, mapquest: /-(\d{6,})\/?$/, yelp: /\/biz\/([^/?]+)/ };
-export function profileKey(directory, url) {
-  const u = new URL(url), id = PROFILE_ID[directory] && u.pathname.match(PROFILE_ID[directory]);
-  if (!id || /\/addressId\/\d+/.test(u.pathname)) return null;
-  return `${directory}:${id[1]}`;
-}
 
 const host = url => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
 export const siteLabel = (directory, url) => DIRECTORY_LABELS[directory] || (directory && !directory.includes('.') ? directory : host(url).replace(/^(ye|sd|ls|ch|es)\./, ''));

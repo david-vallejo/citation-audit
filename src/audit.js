@@ -4,6 +4,7 @@ import { compareGbpToWebsite } from './compare/gbp.js';
 import { placeDetails, searchPlaces, resolvePlaceInput } from './canonical/places.js';
 import { scrapeWebsite } from './canonical/website.js';
 import { discover } from './discovery/index.js';
+import { onePerProfile } from './discovery/directories.js';
 import { inScope, scopeText, siteFor } from './discovery/scope.js';
 import { fetchPage, mapLimit } from './fetch/page.js';
 import { extractListing, BudgetError, usageToday, assertBudget } from './extract/claude.js';
@@ -147,7 +148,9 @@ export async function runAudit(client, { rediscover = false, full = false, limit
   } else {
     log(`Inventory has ${active().length} known profiles — re-auditing stored URLs (no web discovery).`);
   }
-  const citations = active().slice(0, limit);
+  const stored = active(), unique = onePerProfile(stored);
+  if (unique.length < stored.length) log(`Skipping ${stored.length - unique.length} stored address(es) that lead to a listing already in this audit`);
+  const citations = unique.slice(0, limit);
   if (dryRun) return { mode, citations };
   if (!citations.length && !scope) {
     // Nothing to audit is a dead end, not a result. Say why and what to do about it.
