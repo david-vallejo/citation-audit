@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs';
 import { getCanonical, getLocations } from '../db.js';
 import { displayCanonical } from '../compare/classify.js';
+import { runScope, scopeSuffix, scopeText } from '../discovery/scope.js';
 import { buildListings, CORRECT, FIX, WRONG_LOCATION, CHECK, NOT_FOUND, STATUS_ORDER, CLOSING, CLOSING_PHONE, CLOSING_ORDER } from './listings.js';
 
 const FILL = { [CORRECT]: 'FFD9EAD3', [FIX]: 'FFFCE5CD', [WRONG_LOCATION]: 'FFF4CCCC', [CHECK]: 'FFFFF2CC', [NOT_FOUND]: 'FFEFEFEF', [CLOSING]: 'FFF4CCCC', [CLOSING_PHONE]: 'FFFCE5CD' };
@@ -55,6 +56,7 @@ export async function buildWorkbook(run, client) {
   const line = (a, b = '', bold = false) => { const r = s.addRow([a, b]); r.eachCell({ includeEmpty: true }, c => { c.alignment = WRAP; }); if (bold) r.getCell(1).font = { bold: true }; return r; };
   s.addRow([closing ? `${name}: Closing Location Citation List (${closing.city || addr})` : `${name}: Citation Audit`]).getCell(1).font = { bold: true, size: 14 };
   line('Audit date', run.started_at.slice(0, 10));
+  if (runScope(run)) line('Directories checked', scopeText(runScope(run)));
   line('');
   line(closing ? 'Closing location' : 'Correct business info (source of truth)', '', true);
   line('Name', name); line('Address', addr); line('Phone', phone); line('Website', website);
@@ -78,4 +80,4 @@ export async function buildWorkbook(run, client) {
   return { buffer: Buffer.from(await wb.xlsx.writeBuffer()), counts, total: all.length };
 }
 
-export const xlsxName = (client, run) => `${(client.closing ? `${client.name}-${client.slug}` : client.name || client.slug).replace(/[^\w-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '')}-Citation-List-${run.started_at.slice(0, 10)}.xlsx`;
+export const xlsxName = (client, run) => `${(client.closing ? `${client.name}-${client.slug}` : client.name || client.slug).replace(/[^\w-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '')}-Citation-List${scopeSuffix(runScope(run))}-${run.started_at.slice(0, 10)}.xlsx`;

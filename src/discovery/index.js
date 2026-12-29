@@ -3,6 +3,7 @@ import { all, get, insert, uuid, now, getPrevious, getLocations, getWebsiteFacts
 import { fetchWithTimeout } from '../fetch/page.js';
 import { normalizeUrl, unwrapUrl, normUrlHost, normPhone, parseAddress } from '../compare/normalize.js';
 import { classifyUrl, PRIORITY_KEYS, PRIORITY_SITES } from './directories.js';
+import { inScope, siteFor, labelFor } from './scope.js';
 import { STATES, normState } from '../compare/states.js';
 import * as ddg from './providers/ddg.js';
 import * as ddgProxy from './providers/ddg-proxy.js';
@@ -98,6 +99,14 @@ export function buildQueries(canonical, client, { full = false } = {}) {
   return q;
 }
 
+// Only the chosen directories: one search each, by every spelling of the name or the phone.
+export function scopeQueries(canonical, client, keys) {
+  const name = canonical.name?.value || client.name;
+  const phone = canonical.phone?.value ? normPhone(canonical.phone.value) : null;
+  const any = [...nameVariants(name).map(v => `"${v}"`), ...(phone ? [`"${phone.slice(0, 3)}-${phone.slice(3, 6)}-${phone.slice(6)}"`] : [])].join(' OR ');
+  return keys.map(siteFor).filter(Boolean).map(site => `${any} site:${site}`);
+}
+
 export function addCitation(clientId, url, directory, via, extra = {}) {
   const norm = normalizeUrl(url);
   const existing = get('SELECT id FROM citations WHERE client_id = ? AND url = ?', [clientId, norm]);
@@ -107,7 +116,7 @@ export function addCitation(clientId, url, directory, via, extra = {}) {
 }
 
 // provider may be a comma-separated failover chain, e.g. "google-cse,ddg": when one provider errors, the next takes over.
-export async function discover(client, canonical, { provider = config.discoveryProvider, log = console.log, maxQueries = Infinity, full = false } = {}) {
+export async function discover(client, canonical, { provider = config.discoveryProvider, log = console.log, maxQueries = Infinity, full = false, only = null } = {}) {
   let chain = String(provider).split(',').map(s => s.trim()).filter(Boolean);
   // When the ScraperAPI key is present, real Google results are available without any
   // Google Cloud setup. Put that first unless the chain names it already, so an older
@@ -183,7 +192,8 @@ export async function discover(client, canonical, { provider = config.discoveryP
     const text = `${r.title} ${r.snippet}`.toLowerCase(), digits = text.replace(/\D/g, '');
     return Boolean((phone && digits.includes(phone)) || oldPhones.some(p => digits.includes(p)) || oldDomains.some(d => text.includes(d)) || streets.some(s => text.includes(s)) || towns.some(t => new RegExp(`\\b${t}\\b`).test(text)));
   };
-  const queries = [...new Set(buildQueries(canonical, client, { full }))].slice(0, maxQueries);
+  const queries = [...new Set(only ? scopeQueries(canonical, client, only) : buildQueries(canonical, client, { full }))].slice(0, maxQueries);
+  if (only) log(`Searching only: ${only.map(labelFor).join(', ')}`);
   let added = 0, seen = 0, failedInARow = 0, skipped = 0;
   const pendingHosts = new Set();
   const take = (results, via) => {
@@ -195,9 +205,10 @@ export async function discover(client, canonical, { provider = config.discoveryP
       if (onOldDomain(r.url)) continue;
       const c = classifyUrl(r.url, clientHost);
       if (!c || c.kind === 'own-site' || c.kind === 'noise' || c.kind === 'directory-nonprofile') continue;
+      if (only && !inScope(only, c.directory, r.url)) continue;
       if (!matchesBusiness(r)) { log(`  · not this business: ${r.url}`); continue; }
       if (elsewhere(r)) { log(`  · same name, another state: ${r.url}`); continue; }
-      if (c.kind === 'other' && !showsNap(r)) { log(`  · names the business but shows none of its details: ${r.url}`); continue; }
+      if (c.kind === 'other' && !only && !showsNap(r)) { log(`  · names the business but shows none of its details: ${r.url}`); continue; }
       const { created } = addCitation(client.id, r.url, c.directory, via, { notes: c.kind === 'other' ? 'Not one of the known directories; kept because its title or address names the business' : null, snippet: [r.title, r.snippet].filter(Boolean).join(' — ') });
       if (created) { n++; log(`  + ${c.directory}: ${r.url}`); }
     }
@@ -233,6 +244,7 @@ export async function discover(client, canonical, { provider = config.discoveryP
           const probe = { title: r.title, snippet: r.snippet, url: `https://${r.host}/${r.path}` };
           const c = classifyUrl(`https://${r.host}/`, clientHost);
           if (!c || c.kind === 'own-site' || c.kind === 'noise') continue;
+          if (only && !inScope(only, c.directory, `https://${r.host}/`)) continue;
           if (matchesBusiness(probe) && !elsewhere(probe)) pendingHosts.add(r.host);
         }
       } catch (e) { log(`  ! scraperapi-google: ${e.message.slice(0, 160)}`); }
@@ -257,13 +269,13 @@ export async function discover(client, canonical, { provider = config.discoveryP
       log(`  ${query}  →  ${results.length} results, ${newHere} new`);
     }
   }
-  added += await ownSiteLinks(client, canonical, clientHost, log);
+  added += await ownSiteLinks(client, canonical, clientHost, log, only);
   return { queries: queries.length, seen, added, skipped, provider: current() };
 }
 
 // The business's own website links to its Facebook, Yelp, BBB and other profiles. Those links
 // are certain to be the business, and some of them never surface in any search.
-async function ownSiteLinks(client, canonical, clientHost, log) {
+async function ownSiteLinks(client, canonical, clientHost, log, only = null) {
   const site = client.website || canonical.website?.value;
   if (!site) return 0;
   let html = '';
@@ -273,7 +285,7 @@ async function ownSiteLinks(client, canonical, clientHost, log) {
   for (const m of html.matchAll(/href=["'](https?:\/\/[^"'#\s]+)["']/gi)) {
     const url = m[1].replace(/&amp;/g, '&');
     const c = classifyUrl(url, clientHost);
-    if (!c || c.kind !== 'profile') continue;
+    if (!c || c.kind !== 'profile' || (only && !inScope(only, c.directory, url))) continue;
     const { created } = addCitation(client.id, url, c.directory, 'own-site', { notes: 'Linked from the business website' });
     if (created) { added++; log(`  + ${c.directory}: ${url} (linked from the website)`); }
   }

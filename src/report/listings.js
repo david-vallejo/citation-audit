@@ -1,6 +1,7 @@
 import { all, getCanonical, getPrevious, getLocations } from '../db.js';
 import { effectiveFindings } from '../audit.js';
 import * as N from '../compare/normalize.js';
+import { runScope, inScope, labelFor, UNSEARCHABLE_KEYS } from '../discovery/scope.js';
 import { STATES, normState } from '../compare/states.js';
 import { displayCanonical, comparePhone, compareWebsite } from '../compare/classify.js';
 
@@ -54,6 +55,14 @@ const NAP_FIELDS = ['name', 'address', 'phone', 'website'];
 const SPAM_HOST = /(\.web\.core\.windows\.net|\.s3\.amazonaws\.com|storage\.googleapis\.com|\.googleapis\.com)$/;
 const SOCIAL = /(^|\.)(facebook|instagram|youtube|tiktok|x|twitter|pinterest)\.com$/;
 const DIRECTORY_LABELS = { bbb: 'BBB', yelp: 'Yelp', yellowpages: 'YellowPages', mapquest: 'MapQuest', manta: 'Manta', houzz: 'Houzz', nextdoor: 'Nextdoor', linkedin: 'LinkedIn', facebook: 'Facebook', instagram: 'Instagram', youtube: 'YouTube', angi: 'Angi', homeadvisor: 'HomeAdvisor', thumbtack: 'Thumbtack', chamberofcommerce: 'ChamberofCommerce.com', showmelocal: 'ShowMeLocal', foursquare: 'Foursquare', thefencegroup: 'The Fence Group', superpages: 'Superpages', 'fencetrac.com': 'FenceTrac', 'thebluebook.com': 'The Blue Book', 'napc.pro': 'NAPC Directory', 'network.procore.com': 'Procore Network', 'projects.constructconnect.com': 'ConstructConnect', 'cgmimm.com': 'CGMIMM', 'fenceshow.com': 'Fence Show', 'business.liba.org': 'LIBA', 'tiktok.com': 'TikTok', buildzoom: 'BuildZoom', porch: 'Porch', merchantcircle: 'MerchantCircle', hotfrog: 'Hotfrog', alignable: 'Alignable', dnb: 'Dun & Bradstreet', birdeye: 'Birdeye' };
+
+// The same profile at another address: a mobile host, a reworded slug, or a sub-page of one BBB or MapQuest listing.
+const PROFILE_ID = { bbb: /-(\d{4}-\d+)(?=\/|$)/, mapquest: /-(\d{6,})\/?$/, yelp: /\/biz\/([^/?]+)/ };
+export function profileKey(directory, url) {
+  const u = new URL(url), id = PROFILE_ID[directory] && u.pathname.match(PROFILE_ID[directory]);
+  if (!id || /\/addressId\/\d+/.test(u.pathname)) return null;
+  return `${directory}:${id[1]}`;
+}
 
 const host = url => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
 export const siteLabel = (directory, url) => DIRECTORY_LABELS[directory] || (directory && !directory.includes('.') ? directory : host(url).replace(/^(ye|sd|ls|ch|es)\./, ''));
@@ -144,7 +153,8 @@ export function buildListings(run, client) {
       const where = snip.match(/\b([A-Z][A-Za-z.]+(?: [A-Z][A-Za-z.]+)*),\s*([A-Z]{2})\b/);
       if (where && [...knownPhones].some(p => digits.includes(p))) { st = normState(where[2]); phoneIsClient = true; if (!shown.address) shown.address = `${where[1]}, ${where[2]}`; }
     }
-    const base = { site, url: c.url, directory: c.directory, ...shown };
+    const hours = live.find(f => f.field === 'hours' && f.effective_status === 'conflict' && f.found && f.expected);
+    const base = { site, url: c.url, directory: c.directory, ...shown, ...(hours ? { hours: { found: hours.found, expected: hours.expected } } : {}) };
 
     if (closing) {
       if (kind === 'other_business') { excluded.push({ url: c.url, why: 'a different business' }); continue; }
@@ -203,7 +213,7 @@ export function buildListings(run, client) {
     if (!notes.length) { listings.push({ ...base, status: CORRECT, notes: '' }); continue; }
     // The values a reader should see in red: every field that produced a note.
     const wrong = [...new Set(conflicts.filter(f => note(f, ctx)).map(f => f.field))];
-    listings.push({ ...base, status: FIX, notes: notes.join(' '), issues, wrong });
+    listings.push({ ...base, status: FIX, notes: notes.join(' '), issues, wrong, diffs: conflicts.filter(f => note(f, ctx)).map(f => ({ field: f.field, found: f.found || '', expected: f.expected || '' })) });
   }
 
   // The same page reached through a language subdomain, a translated path or a tracking
@@ -214,10 +224,15 @@ export function buildListings(run, client) {
     const fbId = /(^|\.)facebook\.com$/.test(h) && (l.url.match(/\d{12,}/) || [])[0];
     if (fbId) return `facebook:${fbId}`;
     if (closing && l.status === CHECK && SOCIAL.test(h)) return h;
+    const profile = profileKey(l.directory, l.url);
+    if (profile) return profile;
     return DIRECTORY_LABELS[l.directory] ? `${h}${u.pathname.replace(/^\/[a-z]{2}(?=\/)/, '').replace(/\/$/, '')}${/\.aspx$|\.php$/.test(u.pathname) ? u.search : ''}` : h;
   };
+  // Between two addresses of one profile, link the one filed under the right city, on the desktop site, and not a sub-page.
+  const homeCity = (addressParts(closingAddr)?.city || '').toLowerCase().replace(/[^a-z]+/g, '-');
+  const plain = url => url.length + (/^https?:\/\/m\./.test(url) ? 1000 : 0) - (homeCity && url.toLowerCase().includes(homeCity) ? 500 : 0);
   const best = new Map();
-  for (const l of listings) { const k = keyOf(l); if (!best.has(k) || rank(l) > rank(best.get(k))) best.set(k, l); }
+  for (const l of listings) { const k = keyOf(l); const b = best.get(k); if (!b || rank(l) > rank(b) || (rank(l) === rank(b) && plain(l.url) < plain(b.url))) best.set(k, l); }
   listings.splice(0, listings.length, ...best.values());
 
   // Two listings on one directory for the same business: one of them should go.
@@ -232,9 +247,13 @@ export function buildListings(run, client) {
     if (n > 1 && l.status !== WRONG_LOCATION && l.status !== CHECK && !closing) l.notes = `${l.notes ? l.notes + ' ' : ''}One of ${n} listings on ${l.site}; merge the duplicates or remove the extra.`.trim();
   }
   if (!closing) {
-    const have = new Set(listings.filter(l => l.status !== WRONG_LOCATION).map(l => l.directory));
-    for (const [key, label] of CORE) if (!have.has(key)) listings.push({ site: label, url: '', directory: key, name: '', address: '', phone: '', status: NOT_FOUND, notes: `No ${label} listing for this business turned up in search. Search ${label} once by name and phone to be sure, then create the listing with the correct name, address and phone.`, issue: { type: 'not_found' } });
-    for (const [key, label, url] of UNSEARCHABLE) if (!have.has(key)) listings.push({ site: label, url, directory: key, name: '', address: '', phone: '', status: CHECK, notes: `${label} is not visible to web search, so it cannot be checked automatically. Look the business up there and confirm or claim the listing.`, issue: { type: 'unsearchable' } });
+    // An audit of chosen directories reports what is missing from those, not from the usual list.
+    const scope = runScope(run);
+    const core = scope ? scope.keys.filter(k => !UNSEARCHABLE_KEYS.includes(k)).map(k => [k, labelFor(k)]) : CORE;
+    const found = listings.filter(l => l.status !== WRONG_LOCATION);
+    const have = { has: key => found.some(l => inScope([key], l.directory, l.url)) };
+    for (const [key, label] of core) if (!have.has(key)) listings.push({ site: label, url: '', directory: key, name: '', address: '', phone: '', status: NOT_FOUND, notes: `No ${label} listing for this business turned up in search. Search ${label} once by name and phone to be sure, then create the listing with the correct name, address and phone.`, issue: { type: 'not_found' } });
+    for (const [key, label, url] of UNSEARCHABLE) if (!have.has(key) && (!scope || scope.keys.includes(key))) listings.push({ site: label, url, directory: key, name: '', address: '', phone: '', status: CHECK, notes: `${label} is not visible to web search, so it cannot be checked automatically. Look the business up there and confirm or claim the listing.`, issue: { type: 'unsearchable' } });
   }
   const order = closing ? CLOSING_ORDER : STATUS_ORDER;
   listings.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.site.localeCompare(b.site));
@@ -265,7 +284,7 @@ export function keyFindings(listings) {
   const unsearchable = group('unsearchable');
   if (unsearchable.size) out.push(`${list([...unsearchable.values()].flat())} cannot be searched automatically; check them by hand.`);
   const missing = group('not_found');
-  if (missing.size) out.push(`No listing found on ${[...missing.values()].flat().length} major directories: ${list([...missing.values()].flat())}. These are citations to build.`);
+  if (missing.size) out.push(`No listing found on ${[...missing.values()].flat().length} director${[...missing.values()].flat().length === 1 ? 'y' : 'ies'}: ${list([...missing.values()].flat())}. These are citations to build.`);
   return out;
 }
 

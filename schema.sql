@@ -82,7 +82,17 @@ CREATE TABLE IF NOT EXISTS audit_runs (
   consistent      INTEGER NOT NULL DEFAULT 0,
   conflicts       INTEGER NOT NULL DEFAULT 0,
   unverified      INTEGER NOT NULL DEFAULT 0,
-  sheet_url       TEXT
+  sheet_url       TEXT,
+  directories_json TEXT
+);
+
+-- Named lists of directories, so an audit can cover the same chosen set every time.
+CREATE TABLE IF NOT EXISTS directory_presets (
+  id         VARCHAR(36) PRIMARY KEY,
+  name       VARCHAR(60) NOT NULL UNIQUE,
+  keys_json  TEXT NOT NULL,
+  created_at VARCHAR(32) NOT NULL,
+  updated_at VARCHAR(32) NOT NULL
 );
 
 -- Raw evidence: what we fetched and what the model extracted, per citation per run.

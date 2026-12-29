@@ -9,6 +9,8 @@ import { discover, addCitation, inventory } from './discovery/index.js';
 import { classifyUrl } from './discovery/directories.js';
 import { writeReport, runById, reportFiles, reportFile } from './report/sheets.js';
 import { buildWorkbook, xlsxName } from './report/xlsx.js';
+import { knownDirectories, parseDirectories, listPresets, savePreset, deletePreset, resolveScope, runScope, scopeText, labelFor } from './discovery/scope.js';
+import { buildTeamSheet, teamSheetName } from './report/teamSheet.js';
 import { parseAddress, normHours, normServices, normPhone } from './compare/normalize.js';
 import { restore, schedulePersist, persistNow, enabled as persistEnabled } from './persist.js';
 import { usageToday, resetUsageToday, nextResetAt } from './extract/claude.js';
@@ -248,7 +250,7 @@ pre.log.live::after{content:"\\2588"; color:var(--accent); animation:blink 1.1s 
 .tabs a.on{color:var(--ink); font-weight:600; border-bottom-color:var(--accent)}
 .tabs button.pdf-btn{margin-left:auto; align-self:center; color:#ffffff; background:#009ce1; padding:20px 30px; text-transform:uppercase; display:inline-flex; flex-direction:row; flex-wrap:nowrap; align-content:center; justify-content:center; align-items:center; margin-bottom:30px}
 .tabs .pdf-btn + .pdf-btn{margin-left:10px}
-.tabs a.pdf-btn{text-decoration:none; font-size:inherit}
+.tabs a.pdf-btn{text-decoration:none; font-size:inherit; align-self:center; padding:10px 16px; border-bottom-width:1px}
 .print-only{display:none}
 @media print{
   @page{size:landscape; margin:12mm}
@@ -276,6 +278,18 @@ details.fold summary::before{content:"\\25B8"; color:var(--muted); font-size:11p
 details.fold[open] summary::before{transform:rotate(90deg)}
 details.fold summary .muted{font-weight:400}
 details.fold summary:hover{color:var(--accent)}
+
+/* ---- choosing directories for one audit ---- */
+form.audit{flex-basis:100%}
+details.dirs{border-top:1px solid var(--rule-soft); padding-top:10px; margin-top:12px}
+details.dirs summary{cursor:pointer; font-size:13px; font-weight:600; padding:4px 0}
+details.dirs summary .muted{font-weight:400}
+.dirs .grid-dirs{display:grid; grid-template-columns:repeat(auto-fill,minmax(185px,1fr)); gap:2px 14px; margin:10px 0 14px}
+.dirs .grid-dirs label{display:flex; align-items:center; gap:7px; margin:0; padding:5px 0; font-size:13px; color:var(--ink)}
+.dirs .grid-dirs input{width:auto; margin:0; flex:none}
+.dirs .row{display:flex; flex-wrap:wrap; gap:9px 14px; align-items:flex-end; margin-bottom:12px}
+.dirs .row > div{flex:1 1 220px; max-width:420px}
+.dirs .row select{width:100%}
 
 /* ---- the explanation behind a verdict ---- */
 dialog.why{border:1px solid var(--rule); border-radius:var(--r); padding:0; width:min(820px, calc(100vw - 32px)); color:var(--ink); background:var(--sheet); white-space:normal; text-align:left}
@@ -316,6 +330,9 @@ td.nowrap,.nowrap{white-space:nowrap}
   td.wrap,.wrap{max-width:none}
   .stat{font-size:30px}
 }
+@media (max-width:560px){ .dirs .grid-dirs{grid-template-columns:1fr 1fr} .dirs .grid-dirs label{min-width:0; overflow-wrap:anywhere} }
+/* Wide tables scroll inside their own card, so the page itself never slides sideways. */
+@media (max-width:1180px){ .card{overflow-x:auto} .tabs{flex-wrap:wrap; row-gap:4px} .tabs button.pdf-btn{margin-left:0} }
 @media (prefers-reduced-motion:reduce){
   *{animation:none!important; transition:none!important}
   .badge.working::before{border-top-color:var(--accent); border-color:var(--accent)}
@@ -512,6 +529,33 @@ document.addEventListener('keydown', function (e) {
 });
 </script>`;
 
+// The directory picker inside the Run audit form. Nothing ticked means every directory.
+function dirsHtml(client, dis = '') {
+  const presets = listPresets();
+  const data = JSON.stringify(Object.fromEntries(presets.map(p => [p.name, p.keys]))).replace(/</g, '\\u003c');
+  return `<details class="dirs"><summary>Choose directories <span class="muted" data-count>(all directories)</span></summary>
+<div class="row" style="margin-top:10px"><div><label for="dir-preset">Saved preset</label><select id="dir-preset" name="preset"><option value="">None</option>${presets.map(p => `<option value="${esc(p.name)}">${esc(p.name)} (${p.keys.length})</option>`).join('')}</select></div></div>
+<div class="grid-dirs">${knownDirectories().map(d => `<label><input type="checkbox" name="dir_${esc(d.key)}" value="1" data-key="${esc(d.key)}"> ${esc(d.label)}</label>`).join('')}</div>
+<div class="row"><div><label for="dir-other">Other sites, by web address</label><input type="text" id="dir-other" name="dir_other" placeholder="local.yahoo.com, ibegin.com"></div></div>
+<div class="row"><div><label for="dir-name">Save these as a preset</label><input type="text" id="dir-name" name="preset_name" maxlength="60" placeholder="DotCom standard list"></div><button class="secondary" formaction="/client/${esc(client.slug)}/preset/save" ${dis}>Save preset</button><button class="secondary" formaction="/client/${esc(client.slug)}/preset/delete" ${presets.length ? dis : 'disabled'}>Delete chosen preset</button></div>
+<script>(function () {
+  var box = document.currentScript.parentNode, presets = ${data}, select = box.querySelector('select'), other = box.querySelector('[name=dir_other]'), name = box.querySelector('[name=preset_name]');
+  var ticks = [].slice.call(box.querySelectorAll('[data-key]'));
+  function count() {
+    var n = ticks.filter(function (t) { return t.checked; }).length + other.value.split(/[,;]/).filter(function (x) { return x.trim(); }).length;
+    box.querySelector('[data-count]').textContent = n ? '(' + n + ' chosen)' : '(all directories)';
+  }
+  select.addEventListener('change', function () {
+    var keys = presets[select.value] || [], known = ticks.map(function (t) { return t.dataset.key; });
+    ticks.forEach(function (t) { t.checked = keys.indexOf(t.dataset.key) >= 0; });
+    other.value = keys.filter(function (k) { return known.indexOf(k) < 0; }).join(', ');
+    name.value = select.value; count();
+  });
+  box.addEventListener('input', count); box.addEventListener('change', count); count();
+})();</script></details>`;
+}
+const pickedDirectories = f => [...Object.keys(f).filter(k => k.startsWith('dir_') && k !== 'dir_other' && f[k] === '1').map(k => k.slice(4)), f.dir_other || ''].filter(Boolean).join(', ');
+
 // Rendered on its own so a running job can refresh just this part of the page.
 function inventoryHtml(client, inv, dis = '') {
   const active = inv.filter(c => c.status === 'active').length;
@@ -577,7 +621,7 @@ function gbpHtml(client) {
 
 function runsHtml(runs, dis = '') {
   const stamp = runs.map(r => `${r.id}:${r.finished_at || ''}:${r.sheet_url || ''}`).join(',') || 'none';
-  return `<div id="runs" data-stamp="${esc(stamp)}">${runs.length ? `<h2>Audit runs</h2><div class="card">${table(['Started', 'Mode', 'Profiles', 'Consistent', 'Conflicts', 'Unverified', 'Report'], runs.map(r => [link(`/run/${r.id}`, r.started_at.replace('T', ' ').slice(0, 16)), esc(r.mode), String(r.citations_total), String(r.consistent), String(r.conflicts), String(r.unverified), r.sheet_url && r.sheet_url.startsWith('http') ? ext(r.sheet_url, 'Google Sheet') : reportFiles(r.id).length ? link(`/run/${r.id}`, 'Download') : (r.finished_at ? `<form method="post" action="/run/${r.id}/report" class="inline"><button class="secondary" ${dis}>Generate</button></form>` : '<span class="badge working">running</span>')]))}</div>` : ''}</div>`;
+  return `<div id="runs" data-stamp="${esc(stamp)}">${runs.length ? `<h2>Audit runs</h2><div class="card">${table(['Started', 'Mode', 'Profiles', 'Consistent', 'Conflicts', 'Unverified', 'Report'], runs.map(r => [link(`/run/${r.id}`, r.started_at.replace('T', ' ').slice(0, 16)), `${esc(r.mode)}${runScope(r) ? `<div class="muted small">${esc(runScope(r).preset || `${runScope(r).keys.length} chosen directories`)}</div>` : ''}`, String(r.citations_total), String(r.consistent), String(r.conflicts), String(r.unverified), r.sheet_url && r.sheet_url.startsWith('http') ? ext(r.sheet_url, 'Google Sheet') : reportFiles(r.id).length ? link(`/run/${r.id}`, 'Download') : (r.finished_at ? `<form method="post" action="/run/${r.id}/report" class="inline"><button class="secondary" ${dis}>Generate</button></form>` : '<span class="badge working">running</span>')]))}</div>` : ''}</div>`;
 }
 
 function clientPage(slug, watching = null) {
@@ -640,7 +684,7 @@ ${verdict}
 <div class="card"><div class="actions">
 <form method="post" action="/client/${slug}/canonical/refresh" class="inline"><button ${dis} class="secondary">Refresh canonical facts</button></form>
 <form method="post" action="/client/${slug}/discover" class="inline"><button ${dis} class="secondary">Discover profiles</button></form>
-<form method="post" action="/client/${slug}/audit" class="inline"><button ${dis}>Run audit${active ? ` (${active} stored profiles)` : ' (will discover first)'}</button> <label class="inline small" style="display:inline"><input type="checkbox" name="rediscover" value="1"> also re-discover</label> <label class="inline small" style="display:inline" title="Searches every directory by name, not just the top few. Uses about 40 more searches."><input type="checkbox" name="full" value="1"> full sweep</label> <input type="number" name="limit" placeholder="limit" style="width:70px"></form>
+<form method="post" action="/client/${slug}/audit" class="inline audit"><button ${dis}>Run audit${active ? ` (${active} stored profiles)` : ' (will discover first)'}</button> <label class="inline small" style="display:inline"><input type="checkbox" name="rediscover" value="1"> also re-discover</label> <label class="inline small" style="display:inline" title="Searches every directory by name, not just the top few. Uses about 40 more searches."><input type="checkbox" name="full" value="1"> full sweep</label> <input type="number" name="limit" placeholder="limit" style="width:70px">${dirsHtml(client, dis)}</form>
 </div>
 <form method="post" action="/client/${slug}/set" class="fields">
 <div><label>Website${client.website ? ` <span class="muted">(${ext(client.website, 'open')})</span>` : ''}</label><input type="url" name="website" placeholder="https://example.com" value="${esc(client.website || '')}"></div>
@@ -695,7 +739,7 @@ function runPage(id, filter = 'qa') {
   const skippedNote = skipped.length
     ? `<div class="notice warn"><button class="x" onclick="this.parentNode.remove()" title="Dismiss" aria-label="Dismiss">&times;</button><b>${skipped.length} field${skipped.length > 1 ? 's were' : ' was'} not checked on any profile</b><div class="detail">${esc(skipped.join(', '))} ${skipped.length > 1 ? 'have' : 'has'} no canonical value set, so there was nothing to compare against. Set ${skipped.length > 1 ? 'them' : 'it'} on ${client.name}'s page and run the audit again.</div></div>` : '';
   const qaForm = r => `<div class="qa"><form method="post" action="/finding/${r.id}/qa"><select name="decision"><option value="confirm">Confirm as-is</option><option value="dismiss">Dismiss (not a real issue)</option><option value="correct">Correct status to</option></select><select name="corrected_status"><option value="conflict">conflict</option><option value="consistent">consistent</option><option value="unable_to_verify">unable to verify</option></select><input type="text" name="note" placeholder="note" style="width:140px"><button>Save</button></form>${r.decision ? `<div class="small muted">QA: ${esc(r.decision)}${r.corrected_status ? ` → ${esc(r.corrected_status)}` : ''}${r.qa_note ? ` — ${esc(r.qa_note)}` : ''}</div>` : ''}</div>`;
-  return layout(`Run ${id.slice(0, 8)}`, `${skippedNote}<p class="crumb"><a href="/">Clients</a> / ${link(`/client/${client.slug}`, client.name)} / Audit ${esc(run.started_at.slice(0, 10))}</p><p class="print-only"><b>${esc(client.name)}</b> · Citation audit · printed ${esc(now().slice(0, 10))}</p><h1>Audit of ${esc(run.started_at.replace('T', ' ').slice(0, 16))} <span class="badge">${esc(run.mode)}</span></h1>
+  return layout(`Run ${id.slice(0, 8)}`, `${skippedNote}<p class="crumb"><a href="/">Clients</a> / ${link(`/client/${client.slug}`, client.name)} / Audit ${esc(run.started_at.slice(0, 10))}</p><p class="print-only"><b>${esc(client.name)}</b> · Citation audit · printed ${esc(now().slice(0, 10))}</p><h1>Audit of ${esc(run.started_at.replace('T', ' ').slice(0, 16))} <span class="badge">${esc(run.mode)}</span></h1>${runScope(run) ? `<p class="small muted">Only these directories were checked. ${esc(scopeText(runScope(run)))}</p>` : ''}
 ${gbpHtml(client)}
 <h2>Directory listings</h2>
 <div class="card"><div class="grid readout"><div class="stat">${run.citations_total}<small>profiles audited</small></div><div class="stat" style="color:var(--ok)">${run.consistent}<small>consistent</small></div><div class="stat" style="color:var(--bad)">${run.conflicts}<small>with conflicts</small></div><div class="stat" style="color:var(--warn)">${run.unverified}<small>unable to verify</small></div><div class="stat">${open}<small>findings awaiting QA</small></div></div>
@@ -709,7 +753,7 @@ ${files.length ? `<h2 class="no-print">Report files</h2><div class="card no-prin
   `${(f.bytes / 1024).toFixed(1)} KB`,
   `<a class="btn secondary small" href="/run/${id}/file/${esc(f.name)}">Download</a>`,
 ]))}<p class="muted small" style="margin:10px 0 0">Kept in the database, so they survive a restart and ride the same backup.</p></div>` : ''}
-<p class="tabs">${tab('qa', `QA queue (${open})`)}${tab('action', `Client action (${conflicts})`)}${tab('conflicts', 'All conflicts')}${tab('all', `All findings (${rows.length})`)}<button type="button" class="secondary small pdf-btn" data-title="${esc(`${client.name} - Citation Audit - ${({ qa: 'QA queue', action: 'Client action', conflicts: 'All conflicts', all: 'All findings' })[filter] || 'Findings'} - ${run.started_at.slice(0, 10)}`)}" data-client="${esc(client.name)}" data-sub="${esc(`Citation audit ${run.started_at.replace('T', ' ').slice(0, 16)} UTC - ${({ qa: 'QA queue', action: 'Client action', conflicts: 'All conflicts', all: 'All findings' })[filter] || 'Findings'} - downloaded ${now().slice(0, 10)}`)}" data-stats="${esc(`${run.citations_total} profiles audited: ${run.consistent} consistent, ${run.conflicts} with conflicts, ${run.unverified} unable to verify`)}" data-droplast="${filter === 'action' ? '0' : '1'}" onclick="caDownloadPdf(this)">Download PDF</button><a class="btn secondary small pdf-btn" href="/run/${esc(run.id)}/xlsx" title="The client deliverable: every listing with its status and what to fix, key findings, and web mentions.">Download spreadsheet</a></p>
+<p class="tabs">${tab('qa', `QA queue (${open})`)}${tab('action', `Client action (${conflicts})`)}${tab('conflicts', 'All conflicts')}${tab('all', `All findings (${rows.length})`)}<button type="button" class="secondary small pdf-btn" data-title="${esc(`${client.name} - Citation Audit - ${({ qa: 'QA queue', action: 'Client action', conflicts: 'All conflicts', all: 'All findings' })[filter] || 'Findings'} - ${run.started_at.slice(0, 10)}`)}" data-client="${esc(client.name)}" data-sub="${esc(`Citation audit ${run.started_at.replace('T', ' ').slice(0, 16)} UTC - ${({ qa: 'QA queue', action: 'Client action', conflicts: 'All conflicts', all: 'All findings' })[filter] || 'Findings'} - downloaded ${now().slice(0, 10)}`)}" data-stats="${esc(`${run.citations_total} profiles audited: ${run.consistent} consistent, ${run.conflicts} with conflicts, ${run.unverified} unable to verify`)}" data-droplast="${filter === 'action' ? '0' : '1'}" onclick="caDownloadPdf(this)">Download PDF</button><a class="btn secondary small pdf-btn" href="/run/${esc(run.id)}/xlsx" title="The client deliverable: every listing with its status and what to fix, key findings, and web mentions.">Download spreadsheet</a><a class="btn secondary small pdf-btn" href="/run/${esc(run.id)}/team-sheet" title="The team's working sheet: what each listing shows, what it should show, what to do, and a Status dropdown.">Download team sheet</a></p>
 ${PDF_JS}<div class="card">${table(['Directory / URL', 'Field', 'Status', 'Conf.', 'Canonical', 'Found on profile', 'Reason', filter === 'action' ? 'Suggested correction' : 'QA'], [...(filter === 'action' ? gbpFixes.map(r => [`Google Business Profile<div class="small wrap">${gbp.gbp.facts.maps_url ? ext(gbp.gbp.facts.maps_url, 'Open on Google Maps') : ''}</div><div class="small muted">vs the client website</div>`, fieldLabel(r.field), badge(r.status), String(r.confidence), `<span class="wrap">${esc(r.website)}</span>`, `<span class="wrap">${esc(r.gbp)}</span>`, `<span class="small">${esc(r.reason || '')}</span>`, esc(gbpSuggestion(r))]) : []), ...shown.map(r => [`${esc(r.directory)}<div class="small wrap">${ext(r.url, r.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60))}</div><div class="small no-print">${link(`/citation/${r.citation_id}?run=${id}`, 'evidence')} <span class="muted">${esc(r.fetch_method || '')}${r.http_status ? ` ${r.http_status}` : ''}</span></div>`, fieldLabel(r.field), `${badge(r.effective_status)}${r.effective_status !== r.status ? `<div class="small muted">raw: ${esc(r.status)}</div>` : ''}`, String(r.confidence), `<span class="wrap">${esc(r.expected)}</span>`, `<span class="wrap">${esc(r.found)}</span>`, `<span class="small">${esc(r.reason || '')}</span>`, filter === 'action' ? esc(suggestion(r)) : qaForm(r)])], 'findings-table')}</div>`);
 }
 
@@ -944,6 +988,15 @@ async function handle(req, res, body) {
       res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="${xlsxName(client, run)}"` });
       return res.end(buffer);
     }
+    if ((mm = p.match(/^\/run\/([\w-]+)\/team-sheet$/))) {
+      const run = runById(mm[1]);
+      if (!run) return html(notFoundPage('That audit run no longer exists.'), 404);
+      if (!run.finished_at) return bounce(`/run/${run.id}`, 'warn', 'That audit has not finished yet', 'Wait for it to complete, then download the team sheet.');
+      const client = get('SELECT * FROM clients WHERE id = ?', [run.client_id]);
+      const { buffer } = await buildTeamSheet(run, client);
+      res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="${teamSheetName(client, run)}"` });
+      return res.end(buffer);
+    }
     if ((mm = p.match(/^\/run\/([\w-]+)\/files$/))) {
       const run = runById(mm[1]);
       if (!run) return html(notFoundPage('That audit run no longer exists.'), 404);
@@ -1055,6 +1108,22 @@ async function handle(req, res, body) {
       const j = startJob('discover', client.slug, async log => { const canon = getCanonical(client.id); if (!canon.name) log('No canonical name yet — using client name only. Refresh canonical facts first for better queries.'); const r = await discover(client, canon, { log }); log(`Discovery done: ${r.queries} queries, ${r.seen} results, ${r.added} new profiles`); return r; });
       return redirect(`/client/${client.slug}?watching=${j.id}`);
     }
+    if ((mm = p.match(/^\/client\/([\w-]+)\/preset\/(save|delete)$/))) {
+      const client = getClient(mm[1]), back = `/client/${client.slug}`;
+      if (mm[2] === 'delete') {
+        if (!f.preset) return bounce(back, 'warn', 'Nothing was deleted', 'Choose the preset to delete from the list first.');
+        try { deletePreset(f.preset); } catch (e) { return bounce(back, 'error', 'That preset could not be deleted', e.message); }
+        schedulePersist();
+        return bounce(back, 'ok', `Deleted the preset "${f.preset}"`, 'Audits that already used it are not affected.');
+      }
+      const { keys, unknown } = parseDirectories(pickedDirectories(f));
+      if (unknown.length) return bounce(back, 'error', 'The preset was not saved', `Not a web address: ${unknown.join(', ')}. Use an address such as local.yahoo.com.`);
+      try {
+        const saved = savePreset(f.preset_name, keys);
+        schedulePersist();
+        return bounce(back, 'ok', `${saved.replaced ? 'Updated' : 'Saved'} the preset "${saved.name}"`, saved.keys.map(labelFor).join(', '));
+      } catch (e) { return bounce(back, 'error', 'The preset was not saved', `${e.message}.`); }
+    }
     if ((mm = p.match(/^\/client\/([\w-]+)\/audit$/))) {
       const client = getClient(mm[1]);
       if (busy(client.slug)) return bounce(`/client/${client.slug}`, 'warn', 'Something is already running for this client', 'Wait for it to finish, then try again.');
@@ -1068,7 +1137,10 @@ async function handle(req, res, body) {
       if (!config.anthropicKey) return bounce(`/client/${client.slug}`, 'error', 'Claude API key is not set', 'Auditing reads each profile with Claude. Add ANTHROPIC_API_KEY in your host\u2019s environment settings, then run the setup check.');
       const u = usageToday();
       if (u.calls >= u.calls_limit || u.cost >= u.cost_limit) return bounce(`/client/${client.slug}`, 'error', 'Daily Claude limit already reached', `Used ${u.calls} of ${u.calls_limit} calls and $${u.cost.toFixed(3)} of $${u.cost_limit.toFixed(2)}. Raise DAILY_CLAUDE_CALLS or DAILY_COST_LIMIT_USD in your host\u2019s environment settings, or wait for the reset at midnight UTC.`);
-      const j = startJob('audit', client.slug, log => runAudit(client, { log, rediscover: f.rediscover === '1' || f.full === '1', full: f.full === '1', limit }));
+      let scope;
+      try { scope = resolveScope({ only: pickedDirectories(f), preset: f.preset }); }
+      catch (e) { return bounce(`/client/${client.slug}`, 'error', 'The audit did not start', e.message); }
+      const j = startJob('audit', client.slug, log => runAudit(client, { log, rediscover: f.rediscover === '1' || f.full === '1', full: f.full === '1', limit, scope }));
       return redirect(`/client/${client.slug}?watching=${j.id}`);
     }
     if ((mm = p.match(/^\/client\/([\w-]+)\/citation\/add$/))) {

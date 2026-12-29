@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { all, get, insert, update, uuid, now, getClient, getCanonical, setCanonical, getPrevious, parsePreviousInput } from './db.js';
 import { buildWorkbook, xlsxName } from './report/xlsx.js';
+import { buildTeamSheet, teamSheetName } from './report/teamSheet.js';
 import { config } from './config.js';
 import { refreshCanonical, runAudit, effectiveFindings, latestRun, displayCanonical } from './audit.js';
 import { discover, addCitation, inventory } from './discovery/index.js';
@@ -11,6 +12,7 @@ import { classifyUrl } from './discovery/directories.js';
 import { writeReport, runById } from './report/sheets.js';
 import { parseAddress, normHours, normServices } from './compare/normalize.js';
 import { AUDIT_FIELDS, PHASE2_FIELDS } from './config.js';
+import { resolveScope, parseDirectories, knownDirectories, listPresets, savePreset, deletePreset, labelFor } from './discovery/scope.js';
 import { diagnose } from './diagnose.js';
 import { usageToday, resetUsageToday } from './extract/claude.js';
 
@@ -23,6 +25,11 @@ for (let i = 0; i < argv.length; i++) {
 const [cmd, ...rest] = pos;
 const log = m => console.log(m);
 
+const scopeFlags = () => {
+  for (const k of ['only', 'preset']) if (flags[k] === true) throw new Error(`--${k} needs a value`);
+  return resolveScope({ only: flags.only, preset: flags.preset });
+};
+
 const HELP = `
 citation-audit — commands
   client add <slug> --name "Biz Name" [--website https://…] [--place-id ChIJ…] [--lookup "Name City ST"]
@@ -33,9 +40,13 @@ citation-audit — commands
   discover <slug> [--provider ddg|google-cse|serpapi]
   citations <slug> [add <url>] [set <url> active|ignored|not_client|dead]
   audit <slug> [--rediscover] [--full] [--limit N] [--provider …] [--dry-run]
+        [--only "Yelp, BBB, local.yahoo.com"] [--preset "Name"]   only these directories; without either, all of them
+  directories                                    every directory name you can use with --only
+  preset list | save "Name" "Yelp, BBB, …" | delete "Name"
   findings <run-id|slug> [--qa|--conflicts]
   qa <finding-id> confirm|dismiss|correct [--status conflict|consistent|unable_to_verify] [--note "…"]
   report <slug|run-id>                           writes the client spreadsheet (.xlsx) plus the internal CSVs
+  sheet <slug|run-id> [--team "Short Name"]       writes the team's Listings to Fix spreadsheet, with status dropdowns
   run <slug>                                     canonical (if missing) → discover (if empty) → audit → report
   serve                                          start the web UI
   check                                          verify every key works (makes one ~\$0.001 Claude call)
@@ -105,9 +116,21 @@ try {
     }
     case 'audit': {
       const client = getClient(rest[0]);
-      const r = await runAudit(client, { log, rediscover: Boolean(flags.rediscover || flags.full), full: Boolean(flags.full), limit: flags.limit ? parseInt(flags.limit, 10) : Infinity, provider: flags.provider, dryRun: Boolean(flags['dry-run']) });
+      const r = await runAudit(client, { log, rediscover: Boolean(flags.rediscover || flags.full), full: Boolean(flags.full), limit: flags.limit ? parseInt(flags.limit, 10) : Infinity, provider: flags.provider, dryRun: Boolean(flags['dry-run']), scope: scopeFlags() });
       if (flags['dry-run']) { log(`mode=${r.mode}; would audit ${r.citations.length} citations`); break; }
       log(`run id: ${r.id}`);
+      break;
+    }
+    case 'directories': log(knownDirectories().map(d => d.label).join('\n')); log('\nAny other site works too, by its web address, for example local.yahoo.com'); break;
+    case 'preset': {
+      if (rest[0] === 'save') {
+        const { keys, unknown } = parseDirectories(rest[2]);
+        if (unknown.length) throw new Error(`Not a directory this tool knows: ${unknown.join(', ')}`);
+        const p = savePreset(rest[1], keys);
+        log(`${p.replaced ? 'replaced' : 'saved'} "${p.name}": ${p.keys.map(labelFor).join(', ')}`);
+      } else if (rest[0] === 'delete') log(`deleted "${deletePreset(rest[1]).name}"`);
+      else if (rest[0] && rest[0] !== 'list') throw new Error(HELP);
+      else { const ps = listPresets(); log(ps.length ? ps.map(p => `${p.name}: ${p.keys.map(labelFor).join(', ')}`).join('\n') : 'no presets saved yet'); }
       break;
     }
     case 'findings': {
@@ -137,11 +160,23 @@ try {
       await writeXlsx(run, client);
       break;
     }
+    case 'sheet': {
+      const run = runById(rest[0]) || latestRun(getClient(rest[0]).id);
+      if (!run) throw new Error('no runs yet');
+      const client = get('SELECT * FROM clients WHERE id = ?', [run.client_id]);
+      const { buffer, rows } = await buildTeamSheet(run, client, { team: typeof flags.team === 'string' ? flags.team : undefined });
+      const dir = join(config.reportsDir, client.slug);
+      mkdirSync(dir, { recursive: true });
+      const file = join(dir, teamSheetName(client, run));
+      writeFileSync(file, buffer);
+      log(`team sheet: ${file}  (${rows.fix.length} to fix, ${rows.check.length} to check by hand, ${rows.correct.length} correct, ${rows.missing.length} not found)`);
+      break;
+    }
     case 'run': {
       const client = getClient(rest[0]);
       let canon = getCanonical(client.id);
       if (!canon.name || !canon.phone) { log('Canonical facts missing — refreshing…'); canon = await refreshCanonical(client, { log }); }
-      const r = await runAudit(client, { log, rediscover: Boolean(flags.rediscover), limit: flags.limit ? parseInt(flags.limit, 10) : Infinity });
+      const r = await runAudit(client, { log, rediscover: Boolean(flags.rediscover), limit: flags.limit ? parseInt(flags.limit, 10) : Infinity, scope: scopeFlags() });
       const rep = await writeReport(r, client);
       log(`${rep.kind}: ${rep.location}`);
       await writeXlsx(r, getClient(rest[0]));

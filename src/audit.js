@@ -4,6 +4,7 @@ import { compareGbpToWebsite } from './compare/gbp.js';
 import { placeDetails, searchPlaces, resolvePlaceInput } from './canonical/places.js';
 import { scrapeWebsite } from './canonical/website.js';
 import { discover } from './discovery/index.js';
+import { inScope, scopeText, siteFor } from './discovery/scope.js';
 import { fetchPage, mapLimit } from './fetch/page.js';
 import { extractListing, BudgetError, usageToday, assertBudget } from './extract/claude.js';
 import { classify, unverifiedAll, displayCanonical, matchesPreviousPhone, matchesPreviousAddress, matchesPreviousWebsite, OLD_INFO_PREFIX, CONFLICT, UNVERIFIED, CONSISTENT } from './compare/classify.js';
@@ -122,13 +123,23 @@ async function auditOne(run, client, canonical, target, citation, log) {
   return result;
 }
 
-export async function runAudit(client, { rediscover = false, full = false, limit = Infinity, provider, log = console.log, dryRun = false } = {}) {
+export async function runAudit(client, { rediscover = false, full = false, limit = Infinity, provider, log = console.log, dryRun = false, scope = null } = {}) {
   const canonical = getCanonical(client.id);
   if (!canonical.name || !canonical.phone) throw new Error(`Canonical facts incomplete for ${client.slug}; run: node src/cli.js canonical ${client.slug}`);
   const target = targetOf(client, canonical);
-  const active = () => all("SELECT * FROM citations WHERE client_id = ? AND status = 'active' ORDER BY directory, url", [client.id]);
+  const active = () => all("SELECT * FROM citations WHERE client_id = ? AND status = 'active' ORDER BY directory, url", [client.id]).filter(c => !scope || inScope(scope.keys, c.directory, c.url));
+  if (scope) log(`Directories in this audit: ${scopeText(scope)}`);
+  // A chosen directory with nothing stored has never been looked at, or had no listing last time: search just those.
+  const unseen = scope ? scope.keys.filter(k => siteFor(k) && !active().some(c => inScope([k], c.directory, c.url))) : [];
   let mode = 'recheck';
-  if (rediscover || !active().length) {
+  if (scope && (rediscover || unseen.length)) {
+    mode = rediscover ? 'rediscover' : active().length ? 'recheck' : 'initial-discovery';
+    if (dryRun) log(`would search ${(rediscover ? scope.keys.filter(siteFor) : unseen).length} directories first`);
+    else {
+      const d = await discover(client, canonical, { provider, log, only: rediscover ? scope.keys : unseen });
+      log(`  discovery: ${d.queries} queries, ${d.seen} results, ${d.added} new citations`);
+    }
+  } else if (!scope && (rediscover || !active().length)) {
     mode = rediscover ? 'rediscover' : 'initial-discovery';
     log(`${mode === 'rediscover' ? 'Re-discovery requested' : 'No inventory yet'} — running discovery (${provider || config.discoveryProvider})…`);
     const d = await discover(client, canonical, { provider, log, full });
@@ -138,14 +149,14 @@ export async function runAudit(client, { rediscover = false, full = false, limit
   }
   const citations = active().slice(0, limit);
   if (dryRun) return { mode, citations };
-  if (!citations.length) {
+  if (!citations.length && !scope) {
     // Nothing to audit is a dead end, not a result. Say why and what to do about it.
     const why = mode === 'recheck'
       ? 'Every stored profile is set to ignored, not this business, or dead.'
       : `Search discovery returned no profiles${config.discoveryProvider.includes('google-cse') && !(config.googleCse.key && config.googleCse.cx) ? ', and the Google search key is not set so it fell back to DuckDuckGo, which blocks automated queries' : ''}.`;
     throw new Error(`No profiles to audit. ${why} Add profile URLs by hand with the box under the citation inventory, or set GOOGLE_CSE_KEY and GOOGLE_CSE_CX for reliable discovery.`);
   }
-  const run = insert('audit_runs', { id: uuid(), client_id: client.id, mode, started_at: now(), finished_at: null, citations_total: citations.length, consistent: 0, conflicts: 0, unverified: 0, sheet_url: null });
+  const run = insert('audit_runs', { id: uuid(), client_id: client.id, mode, started_at: now(), finished_at: null, citations_total: citations.length, consistent: 0, conflicts: 0, unverified: 0, sheet_url: null, directories_json: scope ? JSON.stringify(scope) : null });
   log(`Audit run ${run.id} — ${citations.length} citations, ${config.fetchConcurrency} at a time`);
   const results = await mapLimit(citations, config.fetchConcurrency, c => auditOne(run, client, canonical, target, c, log));
   const tally = { consistent: 0, conflicts: 0, unverified: 0 };

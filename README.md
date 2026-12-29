@@ -27,6 +27,10 @@ npm start                # web UI → http://localhost:8322
 5. **QA queue** – confirm / dismiss / correct each flagged finding. Evidence page shows the fetched text and the extracted JSON.
 6. **Generate report** – 3-tab Google Sheet, or CSV files when no service account is configured. Those are stored in the database, not just on disk, so they survive a restart and are downloaded from the run page. Findings still in QA are held out of the Client Action tab.
 
+**Only some directories:** open *Choose directories* next to *Run audit*, tick the ones you want (or type a web address), and run. Save the selection as a preset to reuse it for any client. Nothing ticked means every directory. Each chosen directory costs one search, and only directories with no stored profile are searched unless *also re-discover* is ticked. From the CLI: `audit <slug> --only "Yelp, BBB"`, `--preset "Name"`, `preset save "Name" "Yelp, BBB"`.
+
+**Team sheet:** *Download team sheet* on a run page (or `sheet <slug> --team "Short Name"`) writes the working spreadsheet: what each listing shows, what it should show, what to do, a Status dropdown, and a *Check by Hand* tab for pages the tool could not read. It reads the saved audit, so it costs nothing.
+
 The CLI mirrors every step: `node src/cli.js` prints the commands. `node src/cli.js run <slug>` does the whole pipeline.
 
 ## Cost controls

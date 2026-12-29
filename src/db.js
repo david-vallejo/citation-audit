@@ -24,6 +24,7 @@ const ADDED_COLUMNS = [
   ['clients', 'previous_json', 'TEXT'],
   ['clients', 'locations_json', 'TEXT'],
   ['clients', 'closing', 'INTEGER'],
+  ['audit_runs', 'directories_json', 'TEXT'],
 ];
 function migrate(d) {
   for (const [table, column, type] of ADDED_COLUMNS) {
